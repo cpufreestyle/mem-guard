@@ -68,6 +68,27 @@ def test_low_pagefile_warns():
     assert any(i["level"] == advisor.LEVEL_WARN and "虚拟内存" in i["title"] for i in items)
 
 
+def test_high_kernel_pool_warns_clean_cannot_help():
+    """内核池 8GB / 16GB：必须明确说「清理动不了，只能重启」。"""
+    mem = _mem(phys_pct=85.0, avail_phys=2 * GB)
+    mem.update({"kernel_paged": 6 * GB, "kernel_nonpaged": 2 * GB,
+                "kernel_total": 8 * GB})
+    items = advisor.analyze(normalize_config({}), mem)
+    hit = [i for i in items if "内核池" in i["title"]]
+    assert hit, "内核池占物理内存 50% 时必须有建议"
+    assert "重启" in hit[0]["text"]
+    assert "清理" in hit[0]["text"]
+
+
+def test_normal_kernel_pool_is_silent():
+    """内核池 600MB / 16GB：正常范围，不打扰用户。"""
+    mem = _mem()
+    mem.update({"kernel_paged": 400 << 20, "kernel_nonpaged": 200 << 20,
+                "kernel_total": 600 << 20})
+    items = advisor.analyze(normalize_config({}), mem)
+    assert not any("内核池" in i["title"] for i in items)
+
+
 def test_not_admin_warns(monkeypatch):
     monkeypatch.setattr(advisor, "is_admin", lambda: False)
     items = advisor.analyze(normalize_config({}), _mem())

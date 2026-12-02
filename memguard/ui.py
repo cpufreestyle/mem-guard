@@ -423,6 +423,26 @@ def _commit_limit_text(s: dict) -> str:
     return base
 
 
+# 内核池占物理内存超过该比例时标红：这部分是驱动内存，用户态清理完全无效。
+_KERNEL_POOL_WARN_RATIO = 0.2
+
+
+def _kernel_pool_text(s: dict) -> str:
+    """内核池说明（v1.29.21）：分页池 + 非分页池，属于驱动，清理回收不了。
+
+    纯函数，概览窗与无 tkinter 回退文案共用。取不到时返回空串，不写误导数字。
+    """
+    total = s.get("kernel_total", 0) or 0
+    if not total:
+        return ""
+    text = (f"内核池 = 分页 {gb(s.get('kernel_paged', 0))} + "
+            f"非分页 {gb(s.get('kernel_nonpaged', 0))}，合计 {gb(total)}")
+    phys = s.get("total_phys", 0) or 0
+    if phys and total / phys >= _KERNEL_POOL_WARN_RATIO:
+        return text + "    ⚠ 仅重启可回收（清理无效）"
+    return text
+
+
 def _guard_lines(hooks: dict) -> list:
     """「守护状态」行：全局热键 / 全屏让路 / 前台保护的当前状态（v1.24.0）。
 
@@ -449,6 +469,9 @@ def _overview_text(rows=None, hooks: dict | None = None) -> str:
     commit_line = _commit_limit_text(s)
     if commit_line:
         lines.append(commit_line)
+    kernel_line = _kernel_pool_text(s)
+    if kernel_line:
+        lines.append(kernel_line)
     lines.append("-" * 46)
     for i, (name, rss, pid) in enumerate(rows if rows is not None
                                          else top_processes_list(5), start=1):
@@ -580,6 +603,8 @@ def _build_overview(tk, ttk, hooks: dict) -> None:
     free.pack(fill="x")
     commit_limit = ttk.Label(summary, text="", foreground=theme["sub_fg"])
     commit_limit.pack(fill="x")
+    kernel_pool = ttk.Label(summary, text="", foreground=theme["sub_fg"])
+    kernel_pool.pack(fill="x")
 
     ttk.Separator(root).pack(fill="x", padx=10)
     ttk.Label(root, text="内存占用 Top5", font=("", 10, "bold")).pack(anchor="w", padx=12, pady=(6, 2))
@@ -625,6 +650,9 @@ def _build_overview(tk, ttk, hooks: dict) -> None:
         commit_text = _commit_limit_text(s)
         commit_limit.config(text=commit_text)
         commit_limit.config(foreground="red" if "警告" in commit_text else theme["sub_fg"])
+        kernel_text = _kernel_pool_text(s)
+        kernel_pool.config(text=kernel_text)
+        kernel_pool.config(foreground="red" if "⚠" in kernel_text else theme["sub_fg"])
 
         if guard_label is not None:
             try:

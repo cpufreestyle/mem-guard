@@ -488,6 +488,21 @@ def analyze(cfg: dict, mem: dict | None = None, top: list | None = None,
                      f"或 ≥ 物理内存（{gb(total_phys)}）。"),
         })
 
+    # ---- 1b. 内核池（v1.29.21）：分页池 / 非分页池只能由驱动释放，用户态清理无效 ----
+    kernel_total = s.get("kernel_total", 0) or 0
+    kernel_limit = max(2 * 1024 ** 3, total_phys * 0.2)
+    if kernel_total >= kernel_limit:
+        items.append({
+            "level": LEVEL_WARN,
+            "title": "内核池占用过高（清理无法回收）",
+            "text": (f"内核池共 {gb(kernel_total)}（分页 {gb(s.get('kernel_paged', 0))} / "
+                     f"非分页 {gb(s.get('kernel_nonpaged', 0))}），约占物理内存 "
+                     f"{kernel_total / total_phys * 100:.0f}%。这部分属于驱动，"
+                     f"「立即清理」清的是进程工作集，动不了它——只有重启能回收。"
+                     f"若重启后几天内又涨回高位，请检查带驱动的常驻软件"
+                     f"（远控 / 网络加速 / 虚拟化类），逐个停用排查。"),
+        })
+
     # ---- 2. 权限 ----
     if not is_admin():
         items.append({

@@ -14,6 +14,7 @@ from PIL import ImageTk
 
 from memguard import ui
 from memguard.ui import (_commit_limit_text, _fmt_bytes, _group_rows, _icon_color,
+                          _kernel_pool_text,
                           _overview_text, _table_rows, _top_grouped,
                           apply_advice_actions, make_icon,
                           show_advice_window, show_overview_window, show_top_window,
@@ -278,6 +279,23 @@ def test_commit_limit_text_over_limit_is_clamped():
     s = {"total_commit": 8 << 30, "used_commit": 12 << 30, "avail_commit": 0}
     text = _commit_limit_text(s)
     assert "0.0GB" in text and "警告" in text
+
+
+def test_kernel_pool_text_warns_when_large():
+    """内核池占物理内存 ≥20%：明确写出「仅重启可回收」，避免用户白清一通。"""
+    s = {"total_phys": 16 << 30, "kernel_paged": 6 << 30,
+         "kernel_nonpaged": 2 << 30, "kernel_total": 8 << 30}
+    text = _kernel_pool_text(s)
+    assert "内核池" in text and "8.0GB" in text
+    assert "仅重启" in text
+
+
+def test_kernel_pool_text_small_or_unknown():
+    assert _kernel_pool_text({}) == ""
+    s = {"total_phys": 16 << 30, "kernel_paged": 256 << 20,
+         "kernel_nonpaged": 128 << 20, "kernel_total": 384 << 20}
+    text = _kernel_pool_text(s)
+    assert "内核池" in text and "⚠" not in text
 
 
 def test_commit_limit_text_empty_when_total_is_zero():

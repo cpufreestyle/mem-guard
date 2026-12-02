@@ -487,7 +487,9 @@ Windows 会把「出现过一次就不再回来」的托盘图标收进折叠区
   时把最小间隔压到 `max(cooldown * 0.5, 30)`，连续 2 次间隔达标再恢复完整 `cooldown`。只想固定节奏可在 `mem_guard.json` 里
   把 `adaptive_cooldown` 改为 `false`。
 
-当前版本 `1.29.20`。**启动自校验 + 无效清理冷却拉长 + 窗口可见性保护**：① `cli.py` 启动做一次只读 SHA256 自校验，把安装目录 exe 与同目录 `checksums.txt` 对比，不一致只记日志并轻提示，不自动替换；② `tray.py` 新增 `min_clean_relief_mb`，短效且释放量低于该值时把下次最小冷却倍增（上限 1 小时），避免反复清到几十 MB 又立即复发；③ `ui.py` `_present_window` 补 `winfo_viewable` 失败重试，计划任务/隐藏快捷方式拉起下窗口仍正常显示。五道闸门全绿。
+当前版本 `1.29.21`。**内核池可见化**：排查「内存居高不下」时发现，物理 15.86GB 的机器上内核池占了 8.14GB（分页 6.21 + 非分页 1.93），而自动清理每次只能释放 0.3–0.6GB——清理动的是进程工作集，对内核池完全无效。本版新增：① `winapi.get_kernel_pool()` 用文档化的 `psapi!GetPerformanceInfo` 读取内核池（无需管理员权限）；② 概览窗显示「内核池 = 分页 X + 非分页 Y，合计 Z」，占物理内存 ≥20% 时标红并注明「仅重启可回收（清理无效）」；③ 优化建议里明确给出重启与逐驱动排查的方向。宁可承认清理无效，也不让用户对着 8GB 内核池反复点「立即清理」。
+
+上一版 `1.29.20`。**启动自校验 + 无效清理冷却拉长 + 窗口可见性保护**：① `cli.py` 启动做一次只读 SHA256 自校验，把安装目录 exe 与同目录 `checksums.txt` 对比，不一致只记日志并轻提示，不自动替换；② `tray.py` 新增 `min_clean_relief_mb`，短效且释放量低于该值时把下次最小冷却倍增（上限 1 小时），避免反复清到几十 MB 又立即复发；③ `ui.py` `_present_window` 补 `winfo_viewable` 失败重试，计划任务/隐藏快捷方式拉起下窗口仍正常显示。五道闸门全绿。
 
 上一版 `1.29.19`。**发布流水线防漂移**：v1.29.18 的 `build.ps1` 已剔除 `PIL._avif` / `PIL._webp` / `PIL._imagingcms` 三个死重扩展，但 GitHub Actions 的 `release.yml` 仍直接调用 PyInstaller，导致首次 Release 的 `mem_guard.exe` 保持 20,514,319 B。本版把同一组排除项补进 `release.yml`，并新增独立回归测试，直接比对 `build.ps1` 与 `release.yml` 的排除集合，确保发布产物与本地构建一致；重新发布后以 Release 资产的大小与 sha256 为准。
 

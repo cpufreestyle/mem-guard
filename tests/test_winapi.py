@@ -12,17 +12,29 @@ import pytest
 from PIL import Image
 
 from memguard import winapi
-from memguard.winapi import acquire_single_instance, get_mem, is_admin
+from memguard.winapi import acquire_single_instance, get_kernel_pool, get_mem, is_admin
 
 
 def test_get_mem_shape():
     s = get_mem()
     for key in ("total_phys", "avail_phys", "used_phys", "phys_pct",
-                "total_commit", "avail_commit", "used_commit", "commit_pct"):
+                "total_commit", "avail_commit", "used_commit", "commit_pct",
+                "kernel_paged", "kernel_nonpaged", "kernel_total"):
         assert key in s
     assert s["total_phys"] > 0
     assert 0 <= s["phys_pct"] <= 100
     assert 0 <= s["commit_pct"] <= 100
+    assert s["kernel_total"] >= 0
+
+
+def test_get_kernel_pool_is_consistent():
+    """GetPerformanceInfo 的池读数：三项非负，且合计等于分页 + 非分页。"""
+    pool = get_kernel_pool()
+    for key in ("kernel_paged", "kernel_nonpaged", "kernel_total"):
+        assert key in pool
+        assert pool[key] >= 0
+    if pool["kernel_total"]:
+        assert pool["kernel_total"] == pool["kernel_paged"] + pool["kernel_nonpaged"]
 
 
 def test_is_admin_is_bool_and_stable():

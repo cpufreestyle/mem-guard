@@ -343,6 +343,52 @@ class MEMORYSTATUSEX(ctypes.Structure):
 kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
 
 
+class PERFORMANCE_INFORMATION(ctypes.Structure):
+    """psapi!GetPerformanceInfo 的返回结构（文档化接口，跨 Windows 版本稳定）。
+
+    这里只关心内核池：分页池 + 非分页池只能由驱动自己释放，用户态清理
+    动不了。读出来是为了在概览窗和建议里说实话，而不是让用户以为
+    「再清一次」就能回收——那 6GB 怎么清都不会掉。
+    """
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("CommitTotal", ctypes.c_size_t),
+        ("CommitLimit", ctypes.c_size_t),
+        ("CommitPeak", ctypes.c_size_t),
+        ("PhysicalTotal", ctypes.c_size_t),
+        ("PhysicalAvailable", ctypes.c_size_t),
+        ("SystemCache", ctypes.c_size_t),
+        ("KernelTotal", ctypes.c_size_t),
+        ("KernelPaged", ctypes.c_size_t),
+        ("KernelNonpaged", ctypes.c_size_t),
+        ("PageSize", ctypes.c_size_t),
+        ("HandleCount", wintypes.DWORD),
+        ("ProcessCount", wintypes.DWORD),
+        ("ThreadCount", wintypes.DWORD),
+    ]
+
+
+def get_kernel_pool() -> dict:
+    """读取内核池占用（字节）；取不到时全部返回 0，调用方按未知处理。
+
+    GetPerformanceInfo 不需要管理员权限，数的是页数，乘 PageSize 得字节。
+    """
+    empty = {"kernel_paged": 0, "kernel_nonpaged": 0, "kernel_total": 0}
+    try:
+        pi = PERFORMANCE_INFORMATION()
+        pi.cb = ctypes.sizeof(pi)
+        if not psapi.GetPerformanceInfo(ctypes.byref(pi), pi.cb):
+            return empty
+        page = pi.PageSize or 4096
+        return {
+            "kernel_paged": pi.KernelPaged * page,
+            "kernel_nonpaged": pi.KernelNonpaged * page,
+            "kernel_total": pi.KernelTotal * page,
+        }
+    except Exception:
+        return empty
+
+
 def get_mem() -> dict:
     """读取物理内存与提交内存状态。"""
     m = MEMORYSTATUSEX()
@@ -353,6 +399,7 @@ def get_mem() -> dict:
     total_phys, avail_phys = m.ullTotalPhys, m.ullAvailPhys
     # 提交内存上限 = 物理内存 + 页面文件；可用提交 = ullAvailPageFile
     total_commit, avail_commit = m.ullTotalPageFile, m.ullAvailPageFile
+    pool = get_kernel_pool()
 
     return {
         "total_phys": total_phys,
@@ -363,6 +410,9 @@ def get_mem() -> dict:
         "avail_commit": avail_commit,
         "used_commit": total_commit - avail_commit,
         "commit_pct": (total_commit - avail_commit) / total_commit * 100 if total_commit else 0,
+        "kernel_paged": pool["kernel_paged"],
+        "kernel_nonpaged": pool["kernel_nonpaged"],
+        "kernel_total": pool["kernel_total"],
     }
 
 
