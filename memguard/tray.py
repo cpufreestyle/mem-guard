@@ -80,6 +80,7 @@ class Guard:
         self.last_clean = 0.0
         self.over_since = None       # 内存超阈值起始时刻（防抖用）
         self.history = collections.deque(maxlen=120)  # 内存使用率采样历史
+        self.kernel_history = collections.deque(maxlen=120)  # 内核池采样历史 (t, paged_pct, nonpaged_pct)
         self.proc_history = collections.deque(maxlen=GROWTH_MAX_SAMPLES)  # 逐进程采样历史
         self.leaks = []              # 疑似泄漏进程 [(name, rss, pid), ...]
         self._cfg_mtime = None       # 配置热重载：记录上次 mtime
@@ -228,7 +229,8 @@ class Guard:
             "clean": lambda: do_clean("手动", growth_rows=self.leaks),
             "status": self._status_lines,
             "top": show_top_window,
-            "trend": lambda: show_trend_window(lambda: list(self.history)),
+            "trend": lambda: show_trend_window(lambda: list(self.history),
+                                               lambda: list(self.kernel_history)),
             # 传 callable 而非 dict：窗口内「一键应用」会经 update_config 换掉
             # guard.cfg 这个对象，传 callable 才能让窗口刷新读到最新配置。
             # history 同理：v1.15.0 的覆盖面自调优建议只认 proc_history 这份采样。
@@ -1128,6 +1130,26 @@ class Guard:
         return bool(sched and now - self.last_scheduled >= sched * 60
                     and now - self.last_clean > self._cooldown_gap())
 
+    def _record_history(self, s: dict) -> None:
+        """把本轮采样写进两条历史队列（v1.29.21 起新增内核池独立队列）。
+
+        `history` 保持 (t, phys_pct, commit_pct) 三元组不变，`predictive_due`
+        与既有测试的解包口径全部照旧。`kernel_history` 记 (t, paged_pct, nonpaged_pct)，
+        百分比按当前物理内存归一，供趋势窗下半区直接画。取不到 `total_phys` 时补
+        两个 0.0，绝不省略这一采样——否则 X 轴时间刻度会跳。
+        """
+        now = time.time()
+        self.history.append((now, s["phys_pct"], s["commit_pct"]))
+        _tp = s.get("total_phys") or 0
+        if _tp:
+            self.kernel_history.append((
+                now,
+                s.get("kernel_paged", 0) / _tp * 100,
+                s.get("kernel_nonpaged", 0) / _tp * 100,
+            ))
+        else:
+            self.kernel_history.append((now, 0.0, 0.0))
+
     def monitor(self) -> None:
         self.maybe_reload_config()
         # 启动时清理（对标 Mem Reduct）：放监控线程内做，不阻塞托盘图标出现
@@ -1154,7 +1176,7 @@ class Guard:
                     continue
                 self.refresh()
                 s = self.state
-                self.history.append((time.time(), s["phys_pct"], s["commit_pct"]))
+                self._record_history(s)
                 now = time.time()
                 self._refresh_advice(now)
                 self._maybe_adapt_level()

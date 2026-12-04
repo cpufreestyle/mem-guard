@@ -876,8 +876,8 @@ def _build_top(tk, ttk) -> None:
     root.mainloop()
 
 
-def show_trend_window(history_getter) -> None:
-    """弹出可刷新的内存趋势窗口（物理/提交两条曲线）。无 tkinter 时静默返回。"""
+def show_trend_window(history_getter, kernel_getter=None) -> None:
+    """弹出可刷新的内存趋势窗口（物理/提交 + 内核池曲线）。无 tkinter 时静默返回。"""
     global _trend_window_open
     if _trend_window_open:
         return
@@ -891,7 +891,7 @@ def show_trend_window(history_getter) -> None:
             _trend_window_open = False
             return
         try:
-            _build_trend(tk, history_getter)
+            _build_trend(tk, history_getter, kernel_getter)
         except Exception as e:
             log(f"趋势窗口打开失败：{e!r}")
             message_box("MemGuard - 内存趋势", f"窗口打开失败：{e!r}")
@@ -901,11 +901,18 @@ def show_trend_window(history_getter) -> None:
     threading.Thread(target=worker, daemon=True).start()
 
 
-def _build_trend(tk, history_getter) -> None:
+def _build_trend(tk, history_getter, kernel_getter=None) -> None:
+    """趋势窗：物理/提交两条曲线；v1.29.21 起当 kernel_getter 提供时在下方
+    补一个内核池走势（分页 + 非分页，占物理内存百分比）。
+
+    没有 kernel_getter 时形状与 v1.29.20 完全一致——保留旧尺寸、只画一张图，
+    让测试和老配置的回退路径都不受影响。
+    """
     root = tk.Tk()
     _prepare_window(root)
     root.title("MemGuard - 内存趋势")
-    root.geometry("680x460")
+    has_kernel = kernel_getter is not None
+    root.geometry("680x580" if has_kernel else "680x460")
     apply_window_icon(root)
     try:
         root.attributes("-topmost", True)
@@ -918,46 +925,89 @@ def _build_trend(tk, history_getter) -> None:
     canvas.pack(fill="both", expand=True)
 
     PHYS, COMMIT = "#2d6cdf", "#cf3b36"
+    K_PAGED, K_NONPAGED = "#7e57c2", "#ef6c00"
+
+    def plot_pct(title, x_left, y_top, plot_w, plot_h, series, n, xs, t_end) -> None:
+        """在画布子区域画一组 0-100% 折线。series=[(color, [v0,v1,...]), ...]，
+        xs 是各采样的时间戳列表（用于 X 轴秒刻度标注）。"""
+        canvas.create_text(x_left, y_top - 6, anchor="sw", text=title,
+                           fill=theme["trend_title"], font=("", 10, "bold"))
+        for lvl in (0, 25, 50, 75, 100):
+            y = y_top + plot_h - plot_h * lvl / 100
+            canvas.create_line(x_left, y, x_left + plot_w, y, fill=theme["trend_grid"])
+            canvas.create_text(x_left - 6, y, anchor="e", text=f"{lvl}",
+                               fill=theme["trend_sub"])
+        if n < 2:
+            canvas.create_text(x_left + plot_w / 2, y_top + plot_h / 2, anchor="center",
+                               text="采样中...（每个检测周期一个点）", fill=theme["trend_sub"])
+            return
+        for i in range(0, n, max(1, n // 6)):
+            x = x_left + plot_w * i / (n - 1)
+            canvas.create_line(x, y_top, x, y_top + plot_h, fill=theme["trend_grid"])
+            canvas.create_text(x, y_top + plot_h + 4, anchor="n",
+                               text=f"{(t_end - xs[i]):.0f}s", fill=theme["trend_sub"])
+        for color, vals in series:
+            coords = []
+            for i, v in enumerate(vals):
+                x = x_left + plot_w * i / (n - 1)
+                y = y_top + plot_h - plot_h * max(0, min(v, 100)) / 100
+                coords += [x, y]
+            canvas.create_line(*coords, fill=color, width=2, smooth=True)
 
     def draw() -> None:
         canvas.delete("all")
         data = list(history_getter())
+        kdata = list(kernel_getter()) if kernel_getter is not None else []
         w, h = canvas.winfo_width(), canvas.winfo_height()
         if w < 40 or h < 40:                     # 尚未布局完成，等下一次 tick
             return
         left, right, top, bottom = 46, 20, 24, 38
-        cw, ch = w - left - right, h - top - bottom
-        canvas.create_text(left, 8, anchor="nw", text="内存使用率趋势 (%)", fill=theme["trend_title"],
-                           font=("", 10, "bold"))
-        # 横向网格与纵轴刻度
-        for lvl in (0, 25, 50, 75, 100):
-            y = top + ch - ch * lvl / 100
-            canvas.create_line(left, y, w - right, y, fill=theme["trend_grid"])
-            canvas.create_text(left - 6, y, anchor="e", text=f"{lvl}", fill=theme["trend_sub"])
-        if len(data) < 2:
-            canvas.create_text(left + cw / 2, top + ch / 2, anchor="center",
-                               text="采样中...（每个检测周期一个点）", fill=theme["trend_sub"])
+        if has_kernel:
+            # 上下两块，物理/提交占 55%，内核池占 35%，中间留 10% 分隔
+            split = int(h * 0.55)
+            main_h = split - top - 20
+            k_title_y = split + 24
+            k_plot_top = k_title_y + 14
+            k_plot_h = h - bottom - k_plot_top - 4
         else:
-            n = len(data)
-            for i in range(0, n, max(1, n // 6)):   # 时间轴刻度
-                x = left + cw * i / (n - 1)
-                canvas.create_line(x, top, x, top + ch, fill=theme["trend_grid"])
-                canvas.create_text(x, top + ch + 4, anchor="n",
-                                   text=f"{(data[-1][0] - data[i][0]):.0f}s", fill=theme["trend_sub"])
-            for key, color in ((lambda p, c: p, PHYS), (lambda p, c: c, COMMIT)):
-                coords = []
-                for i, (_, ph, cm) in enumerate(data):
-                    x = left + cw * i / (n - 1)
-                    y = top + ch - ch * (key(ph, cm) / 100)
-                    coords += [x, y]
-                canvas.create_line(*coords, fill=color, width=2, smooth=True)
+            main_h = h - top - bottom - 8
+            split = None
+            k_title_y = k_plot_top = k_plot_h = 0
+        cw = w - left - right
+        n = len(data)
+        xs = [p[0] for p in data] if n else []
+        t_end = xs[-1] if xs else 0
+        phys_vals = [p[1] for p in data]
+        commit_vals = [p[2] for p in data]
+        plot_pct("内存使用率趋势 (%)", left, top + 14, cw, main_h,
+                 [(PHYS, phys_vals), (COMMIT, commit_vals)], n, xs, t_end)
+        # 当前值标签
+        if n >= 2:
             phys_now, commit_now = data[-1][1], data[-1][2]
+            y_top = top + 14
             for pct, color, text in ((phys_now, PHYS, f"物理 {phys_now:.0f}%"),
                                      (commit_now, COMMIT, f"提交 {commit_now:.0f}%")):
-                y = top + ch - ch * pct / 100
+                y = y_top + main_h - main_h * max(0, min(pct, 100)) / 100
                 x = left + cw
                 canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline=color)
                 canvas.create_text(w - right - 4, y - 8, anchor="e", text=text, fill=color)
+        if has_kernel:
+            canvas.create_line(left, split, w - right, split, fill=theme["trend_grid"])
+            kn = len(kdata)
+            kxs = [p[0] for p in kdata] if kn else []
+            k_end = kxs[-1] if kxs else 0
+            k_paged = [p[1] for p in kdata]
+            k_nonpaged = [p[2] for p in kdata]
+            plot_pct("内核池占物理内存 (%)", left, k_plot_top, cw, k_plot_h,
+                     [(K_PAGED, k_paged), (K_NONPAGED, k_nonpaged)], kn, kxs, k_end)
+            if kn >= 2:
+                kp_now, knp_now = kdata[-1][1], kdata[-1][2]
+                for pct, color, text in ((kp_now, K_PAGED, f"分页 {kp_now:.1f}%"),
+                                         (knp_now, K_NONPAGED, f"非分页 {knp_now:.1f}%")):
+                    y = k_plot_top + k_plot_h - k_plot_h * max(0, min(pct, 100)) / 100
+                    x = left + cw
+                    canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline=color)
+                    canvas.create_text(w - right - 4, y - 8, anchor="e", text=text, fill=color)
 
     def tick() -> None:
         try:

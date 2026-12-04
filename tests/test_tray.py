@@ -191,8 +191,10 @@ def test_open_overview_wires_window_hooks(monkeypatch):
     monkeypatch.setattr(tray, "show_overview_window", grab)
     monkeypatch.setattr(tray, "show_top_window",
                         lambda: seen.setdefault("hits", []).append("top"))
-    monkeypatch.setattr(tray, "show_trend_window",
-                        lambda _h: seen.setdefault("hits", []).append("trend"))
+    def _grab_trend(_h, _k=None):
+        seen.setdefault("hits", []).append("trend")
+        seen["trend_args"] = (callable(_h), callable(_k) if _k is not None else None)
+    monkeypatch.setattr(tray, "show_trend_window", _grab_trend)
     def _grab_advice(_cfg, _history=None):
         seen.setdefault("hits", []).append("advice")
         seen["advice_args"] = (callable(_cfg), callable(_history))
@@ -208,6 +210,8 @@ def test_open_overview_wires_window_hooks(monkeypatch):
     seen["advice"]()
     assert seen["hits"] == ["top", "trend", "advice"]
     assert seen["advice_args"] == (True, True), "cfg 与 history 都该传 callable：窗口刷新才读到最新配置与采样"
+    # v1.29.21 起 trend hook 新增 kernel_history getter（独立队列，不动旧三元组）
+    assert seen["trend_args"] == (True, True), "kernel_history 也该以 callable 形式传入趋势窗，避免闭包快照"
 
 
 def test_guard_icon_left_click_opens_overview():
@@ -2348,3 +2352,51 @@ def test_startup_debounce_gate_throttles_log(monkeypatch):
 
     assert g._startup_debounce_gate(now_mono=136.0) is True
     assert len(logs) == 2
+
+
+# --------- 内核池独立采样队列（v1.29.21：趋势窗下半区画分页/非分页走势）
+
+def test_record_history_kernel_pct_normalizes_to_total_phys():
+    """kernel_history 记的是「占物理内存百分比」，直接可画 0-100% 网格。"""
+    g = _guard(_state())
+    s = {
+        "phys_pct": 78.5, "commit_pct": 62.0,
+        "total_phys": 16 * GB,
+        "kernel_paged": 4 * GB,       # 25%
+        "kernel_nonpaged": 1 * GB,    # 6.25%
+    }
+    g._record_history(s)
+    assert len(g.history) == 1
+    assert len(g.kernel_history) == 1
+    t, phys, commit = g.history[0]
+    assert phys == 78.5 and commit == 62.0
+    kt, paged_pct, nonpaged_pct = g.kernel_history[0]
+    assert kt == t, "两条队列同一时刻对齐，趋势窗才能共用时间轴"
+    assert abs(paged_pct - 25.0) < 1e-6
+    assert abs(nonpaged_pct - 6.25) < 1e-6
+
+
+def test_record_history_kernel_zero_when_total_phys_missing():
+    """total_phys 取不到时补 (t, 0.0, 0.0)，趋势窗仍能看到时间轴，只是画一条零线。
+
+    绝不省略采样：跳一格会让时间轴刻度跳，视觉上看像是「有一段没采到」。
+    """
+    g = _guard(_state())
+    g._record_history({"phys_pct": 55.0, "commit_pct": 40.0})
+    assert len(g.history) == 1
+    assert len(g.kernel_history) == 1
+    _t, paged_pct, nonpaged_pct = g.kernel_history[0]
+    assert paged_pct == 0.0 and nonpaged_pct == 0.0
+
+
+def test_record_history_kernel_zero_when_pool_all_zero():
+    """内核池读数为 0（GetPerformanceInfo 失败）也照常落采样，不跳过。"""
+    g = _guard(_state())
+    g._record_history({
+        "phys_pct": 55.0, "commit_pct": 40.0,
+        "total_phys": 16 * GB,
+        "kernel_paged": 0, "kernel_nonpaged": 0,
+    })
+    assert len(g.kernel_history) == 1
+    _t, paged_pct, nonpaged_pct = g.kernel_history[0]
+    assert paged_pct == 0.0 and nonpaged_pct == 0.0
