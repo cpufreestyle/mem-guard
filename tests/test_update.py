@@ -99,6 +99,13 @@ def test_portable_boot_cmd_carries_pid_paths_and_selfdelete():
     assert "@echo off" in cmd
     assert 'set "_MEIPASS2="' in cmd
     assert 'set "_MEIPASS="' in cmd
+    # v1.29.22：PyInstaller 6.10+ 的 _PYI_* 私有变量必须一并清空，否则 start 拉起
+    # 的新 exe 会误判成 worker 子进程，报 invalid originating onefile parent process
+    assert 'set "_PYI_ARCHIVE_FILE="' in cmd
+    assert 'set "_PYI_APPLICATION_HOME_DIR="' in cmd
+    assert 'set "_PYI_PARENT_PROCESS_LEVEL="' in cmd
+    assert 'set "_PYI_SPLASH_IPC="' in cmd
+    assert 'set "PYINSTALLER_RESET_ENVIRONMENT=1"' in cmd
     assert "PID eq 4321" in cmd
     assert "set \"new=C:\\T\\new.exe\"" in cmd
     assert "set \"target=C:\\App\\mem_guard.exe\"" in cmd
@@ -112,6 +119,8 @@ def test_setup_boot_cmd_silent_install_and_restart():
     assert "@echo off" in cmd
     assert 'set "_MEIPASS2="' in cmd
     assert 'set "_MEIPASS="' in cmd
+    assert 'set "_PYI_ARCHIVE_FILE="' in cmd
+    assert 'set "PYINSTALLER_RESET_ENVIRONMENT=1"' in cmd
     assert "PID eq 777" in cmd
     assert "\"C:\\T\\MemGuard-Setup-1.5.0.exe\" /VERYSILENT /SP- /NORESTART" in cmd
     assert "start \"\" \"C:\\App\\mem_guard.exe\"" in cmd
@@ -138,9 +147,38 @@ def test_install_latest_cleans_meipass_from_child_env(monkeypatch, tmp_path):
         lambda *a, **k: captured_env.update(k.get("env") or {}))
     monkeypatch.setenv("_MEIPASS2", r"C:\Temp\_MEI23002")
     monkeypatch.setenv("_MEIPASS", r"C:\Temp\_MEI23002")
+    monkeypatch.setenv("_PYI_ARCHIVE_FILE", r"C:\App\mem_guard.exe")
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", r"C:\Temp\_MEI23002")
+    monkeypatch.setenv("_PYI_PARENT_PROCESS_LEVEL", "1")
+    monkeypatch.setenv("_PYI_SPLASH_IPC", "0")
     update_mod.install_latest(it.cfg())
     assert "_MEIPASS2" not in captured_env
     assert "_MEIPASS" not in captured_env
+    # v1.29.22：6.10+ 的 _PYI_* 也必须在派生前剥净，并打开 RESET 顶层重启开关
+    assert "_PYI_ARCHIVE_FILE" not in captured_env
+    assert "_PYI_APPLICATION_HOME_DIR" not in captured_env
+    assert "_PYI_PARENT_PROCESS_LEVEL" not in captured_env
+    assert "_PYI_SPLASH_IPC" not in captured_env
+    assert captured_env.get("PYINSTALLER_RESET_ENVIRONMENT") == "1"
+
+
+def test_pyi_clean_env_strips_privates_and_sets_reset():
+    base = {"PATH": "x", "_MEIPASS2": "a", "_MEIPASS": "b",
+            "_PYI_ARCHIVE_FILE": "c", "_PYI_SPLASH_IPC": "d",
+            "PYINSTALLER_RESET_ENVIRONMENT": "0"}
+    out = update_mod.pyi_clean_env(base)
+    assert out is not base and out["PATH"] == "x"
+    for k in update_mod.PYI_PRIVATE_ENV:
+        assert k not in out
+    assert out["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+
+
+def test_pyi_env_guard_batch_lines():
+    guard = update_mod.pyi_env_guard_batch()
+    for k in update_mod.PYI_PRIVATE_ENV:
+        assert f'set "{k}="' in guard
+    assert 'set "PYINSTALLER_RESET_ENVIRONMENT=1"' in guard
+    assert guard.endswith("\r\n")
 
 
 def test_install_latest_picks_portable_asset_when_not_installed(monkeypatch, tmp_path):

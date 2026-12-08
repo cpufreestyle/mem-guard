@@ -487,7 +487,9 @@ Windows 会把「出现过一次就不再回来」的托盘图标收进折叠区
   时把最小间隔压到 `max(cooldown * 0.5, 30)`，连续 2 次间隔达标再恢复完整 `cooldown`。只想固定节奏可在 `mem_guard.json` 里
   把 `adaptive_cooldown` 改为 `false`。
 
-当前版本 `1.29.21`。**内核池可见化**：排查「内存居高不下」时发现，物理 15.86GB 的机器上内核池占了 8.14GB（分页 6.21 + 非分页 1.93），而自动清理每次只能释放 0.3–0.6GB——清理动的是进程工作集，对内核池完全无效。本版新增：① `winapi.get_kernel_pool()` 用文档化的 `psapi!GetPerformanceInfo` 读取内核池（无需管理员权限）；② 概览窗显示「内核池 = 分页 X + 非分页 Y，合计 Z」，占物理内存 ≥20% 时标红并注明「仅重启可回收（清理无效）」；③ 优化建议里明确给出重启与逐驱动排查的方向。宁可承认清理无效，也不让用户对着 8GB 内核池反复点「立即清理」。
+当前版本 `1.29.22`。**修复自动更新重启后弹「invalid originating onefile parent process (PID not found)」**。真机复现确认：`--update` 成功后引导批处理用 `start ""` 拉起的新 exe 会弹出该 PyInstaller onefile 错误框、托盘起不来（同一现象还有更早的 `Failed to load Python DLL`）。根因：PyInstaller 6.10+ 改了 onefile 父子判定，除老 `_MEIPASS2` 外还注入 `_PYI_ARCHIVE_FILE`/`_PYI_APPLICATION_HOME_DIR`/`_PYI_PARENT_PROCESS_LEVEL`/`_PYI_SPLASH_IPC`，子进程若发现继承来的 `_PYI_ARCHIVE_FILE` 与自身 exe 路径一致，就误判成「旧程序的 worker 子进程」、跳过解包去加载已被删除的旧 `_MEI` 目录。而本版 CI 走 `pip install pyinstaller` 无版本锁定，产物正是 6.10+。旧代码只清 `_MEIPASS2`/`_MEIPASS`，`_PYI_*` 一路透传。修法（对齐 PyInstaller 官方「重启自身」口径）：新增 `PYI_PRIVATE_ENV` 清单、`pyi_clean_env()` 与 `pyi_env_guard_batch()`，`install_latest` 的 `Popen` env 剥净全部 `_PYI_*`/`_MEIPASS*` 并置 `PYINSTALLER_RESET_ENVIRONMENT=1`，两条引导批处理开头同样双重清空 + 打开 RESET。新增 5 项单测，`test_update` 63 passed。
+
+上一版 `1.29.21`。**内核池可见化**：排查「内存居高不下」时发现，物理 15.86GB 的机器上内核池占了 8.14GB（分页 6.21 + 非分页 1.93），而自动清理每次只能释放 0.3–0.6GB——清理动的是进程工作集，对内核池完全无效。本版新增：① `winapi.get_kernel_pool()` 用文档化的 `psapi!GetPerformanceInfo` 读取内核池（无需管理员权限）；② 概览窗显示「内核池 = 分页 X + 非分页 Y，合计 Z」，占物理内存 ≥20% 时标红并注明「仅重启可回收（清理无效）」；③ 优化建议里明确给出重启与逐驱动排查的方向。宁可承认清理无效，也不让用户对着 8GB 内核池反复点「立即清理」。
 
 上一版 `1.29.20`。**启动自校验 + 无效清理冷却拉长 + 窗口可见性保护**：① `cli.py` 启动做一次只读 SHA256 自校验，把安装目录 exe 与同目录 `checksums.txt` 对比，不一致只记日志并轻提示，不自动替换；② `tray.py` 新增 `min_clean_relief_mb`，短效且释放量低于该值时把下次最小冷却倍增（上限 1 小时），避免反复清到几十 MB 又立即复发；③ `ui.py` `_present_window` 补 `winfo_viewable` 失败重试，计划任务/隐藏快捷方式拉起下窗口仍正常显示。五道闸门全绿。
 

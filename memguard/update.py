@@ -61,6 +61,52 @@ PROXY_PROBE_TIMEOUT = 0.2
 PROXY_CACHE_SEC = 300.0
 _PROXY_CACHE = {}   # key -> (proxy, 探测时刻 monotonic)
 
+# ---- PyInstaller onefile 私有环境变量隔离（v1.29.22）----------------------
+# onefile 的父子判定在 PyInstaller 6.10+ 换了机制：除老 `_MEIPASS2` 外，还注入
+# `_PYI_ARCHIVE_FILE`（父包路径）/`_PYI_APPLICATION_HOME_DIR`（解压目录）/
+# `_PYI_PARENT_PROCESS_LEVEL`/`_PYI_SPLASH_IPC`。子进程据此「如果继承来的
+# _PYI_ARCHIVE_FILE == 自身 exe 路径，就认定自己是同一个程序的 worker 子进程，
+# 不重新解压，直接用父的 _MEI 目录」。自动更新的引导批处理是 `cmd /c start`
+# 拉起新 exe 的，会把这些变量原样透传给新进程——新进程于是跳过解压、去加载
+# 已被旧进程删掉的 _MEI 目录，弹出「invalid originating onefile parent process
+# (PID not found)」或「Failed to load Python DLL」，托盘起不来。
+# 修法是官方「重启自身/派生独立进程」口径：剥净这批私有变量，再显式置
+# `PYINSTALLER_RESET_ENVIRONMENT=1`，让新进程按顶层实例重新解包。CI 走
+# `pip install pyinstaller` 无版本锁定（release.yml），拿到的正是 6.10+，因此
+# 这条对每一次自动更新重启都成立，不是偶发。
+PYI_PRIVATE_ENV = (
+    "_MEIPASS2",
+    "_MEIPASS",
+    "_PYI_APPLICATION_HOME_DIR",
+    "_PYI_ARCHIVE_FILE",
+    "_PYI_PARENT_PROCESS_LEVEL",
+    "_PYI_SPLASH_IPC",
+)
+PYI_RESET_ENV = "PYINSTALLER_RESET_ENVIRONMENT"
+
+
+def pyi_clean_env(base: dict) -> dict:
+    """复制一份进程环境，剥净 PyInstaller 私有变量并置 RESET 标志。
+
+    引导批处理的 `Popen` env 走这里，保证批处理自身（以及它 `start` 出去的新
+    exe）继承不到任何会触发「误判 worker 子进程」的 `_PYI_*`/`_MEIPASS*`。
+    """
+    env = dict(base)
+    for key in PYI_PRIVATE_ENV:
+        env.pop(key, None)
+    env[PYI_RESET_ENV] = "1"
+    return env
+
+
+def pyi_env_guard_batch() -> str:
+    """生成引导批处理开头的 `set` 行：逐个清空私有变量 + 打开 RESET 开关。
+
+    与 `pyi_clean_env` 形成双重隔离——`Popen` env 已剥一层，批处理首行再清一层，
+    防止任何中间环节（如用户 shell 的 profile）把变量塞回来。
+    """
+    lines = "".join(f'set "{k}="\r\n' for k in PYI_PRIVATE_ENV)
+    return lines + f'set "{PYI_RESET_ENV}=1"\r\n'
+
 
 def _normalize_proxy(value) -> str:
     """把配置值归一成 urllib 认识的代理 URL；空串表示不指定。"""
@@ -243,8 +289,7 @@ def portable_boot_cmd(pid: int, new_path: str, target_path: str,
     return (
         "@echo off\r\n"
         "setlocal\r\n"
-        'set "_MEIPASS2="\r\n'
-        'set "_MEIPASS="\r\n'
+        + pyi_env_guard_batch() +
         'set "new={0}"\r\n'
         'set "target={1}"\r\n'
         'set "bak={2}"\r\n'
@@ -286,8 +331,7 @@ def setup_boot_cmd(pid: int, setup_path: str, app_dir: str,
     return (
         "@echo off\r\n"
         "setlocal\r\n"
-        'set "_MEIPASS2="\r\n'
-        'set "_MEIPASS="\r\n'
+        + pyi_env_guard_batch() +
         'set "setup={0}"\r\n'
         'set "exe={1}"\r\n'
         ":wait\r\n"
@@ -839,9 +883,7 @@ def install_latest(cfg: dict, on_ready=None, release: dict = None,
     except Exception as e:
         return {"ok": False, "action": "none", "msg": f"写入更新脚本失败：{e}"}
 
-    env = dict(os.environ)
-    env.pop("_MEIPASS2", None)
-    env.pop("_MEIPASS", None)
+    env = pyi_clean_env(os.environ)
     try:
         subprocess.Popen(
             ["cmd", "/c", boot_path],
