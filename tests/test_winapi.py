@@ -42,6 +42,29 @@ def test_is_admin_is_bool_and_stable():
     assert is_admin() == is_admin()   # 进程内缓存，结果稳定
 
 
+def test_trim_own_working_set_real_call_is_bool():
+    """对真实进程调用不得抛异常，返回 bool（对 pytest 进程做一次 EmptyWorkingSet 无害）。"""
+    assert isinstance(winapi.trim_own_working_set(), bool)
+
+
+def test_trim_own_working_set_calls_current_process(monkeypatch):
+    calls = []
+    monkeypatch.setattr(winapi.kernel32, "GetCurrentProcess", lambda: 999, raising=False)
+    monkeypatch.setattr(
+        winapi.psapi, "EmptyWorkingSet",
+        lambda h: (calls.append(h), True)[1], raising=False)
+    assert winapi.trim_own_working_set() is True
+    assert calls == [999]
+
+
+def test_trim_own_working_set_swallows_errors(monkeypatch):
+    def boom(h):
+        raise OSError("no api")
+    monkeypatch.setattr(winapi.kernel32, "GetCurrentProcess", lambda: 1, raising=False)
+    monkeypatch.setattr(winapi.psapi, "EmptyWorkingSet", boom, raising=False)
+    assert winapi.trim_own_working_set() is False
+
+
 def test_acquire_single_instance_returns_bool():
     assert isinstance(acquire_single_instance(), bool)
 

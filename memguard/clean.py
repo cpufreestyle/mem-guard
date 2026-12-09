@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import gc
 import os
 import time
 
@@ -31,7 +32,8 @@ from .config import (CLEAN_BLACKLIST_STEMS, CLEAN_LEVELS, _CONFIG_LOCK, _norm_pr
                      load_config, log, name_in_blacklist, PROCESS_KILL_PROTECT_STEMS,
                      PROCESS_KILL_CORE_STEMS, PROCESS_KILL_VMHOST_STEMS, save_config)
 from .privileges import clean_privileges
-from .winapi import get_mem, is_admin, process_working_sets, visible_window_pids
+from .winapi import (get_mem, is_admin, process_working_sets, trim_own_working_set,
+                     visible_window_pids)
 
 # 快路径句柄被拒的进程数超过该上限就不再用 psutil 补齐（见 top_processes_list）
 _FILL_MAX = 24
@@ -694,6 +696,24 @@ def focused_top_rss(history, top):
     return (values[mid - 1] + values[mid]) / 2.0
 
 
+def _maybe_self_trim(cfg: dict, ok: bool) -> bool:
+    """一次成功清理后回收 MemGuard 自身内存（对标 Mem Reduct 的「清自己」）。
+
+    先 `gc.collect()` 收掉本轮产生的临时对象，再 `trim_own_working_set()` 把自身
+    工作集交还系统——常驻托盘的几十 MB 会掉到个位数 MB，正是内存守护工具该有的
+    自我实践。只驱逐可重读页、不丢数据，下次访问按需换回，对守护逻辑零影响。
+    受 `self_trim` 门控；只在清理成功时做；任何异常吞成「未执行」，绝不影响清理结果。
+    返回是否执行了修剪（供测试与调用方断言）。
+    """
+    if not ok or not (cfg or {}).get("self_trim", True):
+        return False
+    try:
+        gc.collect()
+        return bool(trim_own_working_set())
+    except Exception:
+        return False
+
+
 def do_clean(reason: str = "手动", level: str | None = None, user_blacklist=None,
                 preventive: bool = False, low_relief: bool = False,
                 low_mem: bool = False,
@@ -977,6 +997,7 @@ def do_clean(reason: str = "手动", level: str | None = None, user_blacklist=No
         pass
     log(f"{reason}清理 | 可用物理 {gb(before['avail_phys'])} -> {gb(after['avail_phys'])} "
         f"(释放 {gb(max(freed, 0))}) | 提交 {before['commit_pct']:.0f}% -> {after['commit_pct']:.0f}% | {result['detail']}")
+    _maybe_self_trim(cfg, result.get("ok"))
     return result
 
 

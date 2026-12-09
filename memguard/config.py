@@ -15,7 +15,7 @@ from datetime import datetime
 
 from .adapters import ADAPTERS, COUNTER, clamp_bounds
 
-__version__ = "1.29.22"
+__version__ = "1.29.23"
 
 # GitHub 仓库（owner/repo），供托盘「检查更新」查询最新 Release
 REPO_SLUG = "cpufreestyle/mem-guard"
@@ -112,6 +112,8 @@ DEFAULT_CONFIG = {
         "file_cache": True,           # 清空系统文件缓存工作集
         "working_sets": True,         # 清空系统工作集（仅激进档生效）
     },
+    # ---- 自身内存回收（v1.29.22）：MemGuard 天天清别人，也该清自己 ----
+    "self_trim": True,          # 一次成功清理后 gc.collect + EmptyWorkingSet(自身)，常驻工作集交还系统
     # ---- 自动更新（v1.5.0；最小打扰：只后台检查+每版本一条气泡，安装需显式开）----
     "auto_update": True,        # 后台静默检查 GitHub Release
     "update_check_hours": 12,    # 检查间隔(小时)，钳制 1..168
@@ -295,6 +297,7 @@ _BOOL_KEYS = (
     "process_kill_confirm",
     "menu_tips",
     "startup_delay",
+    "self_trim",
 )
 
 

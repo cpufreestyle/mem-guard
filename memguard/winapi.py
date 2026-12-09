@@ -507,6 +507,21 @@ def process_working_sets() -> list:
     return [(name, _working_set(pid), pid) for name, pid in _snapshot_processes()]
 
 
+def trim_own_working_set() -> bool:
+    """把 MemGuard 自己的进程工作集交还系统。
+
+    对标 Mem Reduct「给自己也来一发」：托盘常驻几十 MB，一次 EmptyWorkingSet
+    (GetCurrentProcess()) 就能把可重读页（代码段 / 换出的 UI 资源 / 临时对象）
+    全部驱逐，任务管理器里立刻掉到个位数 MB。它**不丢任何数据**——下次访问按需
+    从备份 / 页面文件换回，对正在跑的守护逻辑零影响。返回是否成功（拿不到句柄
+    或 API 失败都吞成 False，绝不让自修剪把主流程带崩）。
+    """
+    try:
+        return bool(psapi.EmptyWorkingSet(kernel32.GetCurrentProcess()))
+    except Exception:
+        return False
+
+
 _WINDOW_ENUM_MAX = 4096
 
 

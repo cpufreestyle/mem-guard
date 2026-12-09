@@ -247,6 +247,14 @@ def test_normalize_config_escalate_is_boolean():
     assert cfg["escalate_clean"] is False
 
 
+def test_normalize_config_self_trim_defaults_on_and_boolean():
+    """自身内存回收：老配置没有这个键按默认开算，脏值按 bool 归一（v1.29.22）。"""
+    assert "self_trim" in DEFAULT_CONFIG and DEFAULT_CONFIG["self_trim"] is True
+    assert normalize_config({})["self_trim"] is True
+    assert normalize_config({"self_trim": 0})["self_trim"] is False
+    assert normalize_config({"self_trim": "yes"})["self_trim"] is True
+
+
 def test_normalize_config_last_update_check_tolerates_dirty_values():
     """时间戳是程序自己维护的字段：脏值不能把加载配置这一步带崩。"""
     assert normalize_config({"last_update_check": "not-a-number"})["last_update_check"] == 0.0

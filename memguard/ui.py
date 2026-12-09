@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import gc
 import threading
 
 from PIL import Image, ImageDraw, ImageFont
@@ -726,6 +727,7 @@ def _build_overview(tk, ttk, hooks: dict) -> None:
     root.after(1000, tick)
     root.after(0, lambda: _present_window(root))
     root.mainloop()
+    gc.collect()   # 关窗后收掉本轮 PhotoImage / tk 对象，别让常驻进程越用越肥
 
 
 def _safe_clean(hooks: dict, on_done) -> None:
@@ -874,6 +876,7 @@ def _build_top(tk, ttk) -> None:
     refresh()
     root.after(0, lambda: _present_window(root))
     root.mainloop()
+    gc.collect()   # 关窗后收掉本轮 PhotoImage / tk 对象，别让常驻进程越用越肥
 
 
 def show_trend_window(history_getter, kernel_getter=None) -> None:
@@ -1024,6 +1027,7 @@ def _build_trend(tk, history_getter, kernel_getter=None) -> None:
     root.after(1000, tick)
     root.after(0, lambda: _present_window(root))
     root.mainloop()
+    gc.collect()   # 关窗后收掉本轮 PhotoImage / tk 对象，别让常驻进程越用越肥
 
 
 def apply_advice_actions(items: list, apply_fn) -> list:
@@ -1152,5 +1156,6 @@ def show_advice_window(cfg, history=None) -> None:
             message_box("MemGuard - 优化建议", f"窗口打开失败：{e!r}")
         finally:
             _advice_window_open = False
+            gc.collect()   # 同其它窗口：关窗后收掉本轮 tk / PhotoImage 对象
 
     threading.Thread(target=worker, daemon=True).start()

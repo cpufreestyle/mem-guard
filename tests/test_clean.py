@@ -129,6 +129,34 @@ def test_do_clean_areas_all_off_not_reported_failed(monkeypatch):
     assert r["ok"] is False and "管理员" in r["msg"]
 
 
+# ---------------------------------------------------------------- 自身内存回收（v1.29.22）
+
+def test_maybe_self_trim_only_when_ok_and_enabled(monkeypatch):
+    calls = []
+    monkeypatch.setattr(clean, "trim_own_working_set", lambda: calls.append(1) or True)
+    monkeypatch.setattr(clean.gc, "collect", lambda *a, **k: None)
+    assert clean._maybe_self_trim({"self_trim": True}, False) is False   # 未成功
+    assert calls == []
+    assert clean._maybe_self_trim({"self_trim": False}, True) is False   # 关闭开关
+    assert calls == []
+    assert clean._maybe_self_trim({"self_trim": True}, True) is True    # 成功且开启
+    assert calls == [1]
+
+
+def test_maybe_self_trim_missing_key_defaults_on(monkeypatch):
+    monkeypatch.setattr(clean, "trim_own_working_set", lambda: True)
+    monkeypatch.setattr(clean.gc, "collect", lambda *a, **k: None)
+    assert clean._maybe_self_trim({}, True) is True   # 老配置没这个键 -> 默认开
+
+
+def test_maybe_self_trim_swallows_exception(monkeypatch):
+    def boom():
+        raise RuntimeError("api fail")
+    monkeypatch.setattr(clean, "trim_own_working_set", boom)
+    monkeypatch.setattr(clean.gc, "collect", lambda *a, **k: None)
+    assert clean._maybe_self_trim({"self_trim": True}, True) is False
+
+
 # ---------------------------------------------------------------- 清理后的等待与统计
 
 class _FakeClock:
