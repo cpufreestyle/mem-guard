@@ -267,7 +267,8 @@ def is_installed_layout() -> bool:
 
 
 def portable_boot_cmd(pid: int, new_path: str, target_path: str,
-                      parent_pid: int | None = None) -> str:
+                      parent_pid: int | None = None,
+                      ck_path: str | None = None) -> str:
     """便携单文件原地替换引导脚本：等旧进程退出 -> 覆盖 -> 启动。
 
     生成的批处理作为命令串内嵌 PID 和路径，拼接必须恰当。任何语法错误、
@@ -279,6 +280,14 @@ def portable_boot_cmd(pid: int, new_path: str, target_path: str,
     """
     image = os.path.basename(target_path)
     bak = target_path + ".bak"
+    # 升级成功后把 Release 的 sha256 清单落到 exe 同目录，保持启动自校验的
+    # 清单与 exe 同版本——否则新 exe 对着旧清单每次启动都误报「可能被篡改」。
+    ck_refresh = ""
+    if ck_path:
+        ck_dst = os.path.join(os.path.dirname(target_path), "checksums.txt")
+        ck_refresh = (
+            f'if exist "{ck_path}" copy /y "{ck_path}" "{ck_dst}" >nul\r\n'
+        )
     wait_parent = ""
     if parent_pid:
         wait_parent = (
@@ -308,9 +317,10 @@ def portable_boot_cmd(pid: int, new_path: str, target_path: str,
         '  if exist "%bak%" (move /y "%bak%" "%target%" >nul & start "" "%target%")\r\n'
         ") else (\r\n"
         '  if exist "%bak%" del "%bak%"\r\n'
+        "{6}"
         ")\r\n"
         'del "%~f0"\r\n'
-    ).format(new_path, target_path, bak, image, pid, wait_parent)
+    ).format(new_path, target_path, bak, image, pid, wait_parent, ck_refresh)
 
 
 def setup_boot_cmd(pid: int, setup_path: str, app_dir: str,
@@ -875,8 +885,23 @@ def install_latest(cfg: dict, on_ready=None, release: dict = None,
         boot_cmd = setup_boot_cmd(pid, new_path, os.path.dirname(exe),
                                   parent_pid=parent_pid)
     else:
+        # 便携布局顺带刷新 exe 同目录的 sha256 清单：exe 与 checksums.txt 必须
+        # 同版本，否则启动自校验会对新 exe 误报「与清单不一致」。失败静默降级
+        # （清单缺失只影响自校验精度，不该挡更新）。
+        ck_path = None
+        cks = find_checksums_asset(r.get("assets"))
+        if cks:
+            fetched = fetch_checksums(cks["url"], cfg=cfg)
+            if fetched.get("ok") and fetched.get("text"):
+                ck_path = os.path.join(
+                    tmp_dir, f"mem_guard_update_{safe_tag}_checksums.txt")
+                try:
+                    with open(ck_path, "w", encoding="utf-8", newline="\n") as fh:
+                        fh.write(fetched["text"])
+                except OSError:
+                    ck_path = None
         boot_cmd = portable_boot_cmd(pid, new_path, exe,
-                                     parent_pid=parent_pid)
+                                     parent_pid=parent_pid, ck_path=ck_path)
     boot_path = os.path.join(tmp_dir, f"mem_guard_update_boot_{pid}.cmd")
     try:
         _write_boot_cmd(boot_path, boot_cmd)

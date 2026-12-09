@@ -133,6 +133,22 @@ def test_portable_boot_cmd_waits_for_parent_bootloader_when_provided():
     assert "PID eq 2300" in cmd
 
 
+def test_portable_boot_cmd_refreshes_checksums_when_provided():
+    cmd = portable_boot_cmd(4321, "C:\\T\\new.exe", "C:\\App\\mem_guard.exe",
+                            ck_path="C:\\T\\ck.txt")
+    # v1.29.24：升级成功分支里必须把新清单落进 exe 同目录，否则启动自校验
+    # 拿旧清单对新 exe 误报「可能被篡改」。
+    assert 'copy /y "C:\\T\\ck.txt" "C:\\App\\checksums.txt"' in cmd
+    # 清单刷新只在升级成功（else）分支，回滚分支不碰清单。
+    roll_idx = cmd.index("roll back")
+    assert cmd.index("checksums.txt") > roll_idx
+
+
+def test_portable_boot_cmd_without_ck_skips_checksum_refresh():
+    cmd = portable_boot_cmd(4321, "C:\\T\\new.exe", "C:\\App\\mem_guard.exe")
+    assert "checksums.txt" not in cmd
+
+
 def test_setup_boot_cmd_waits_for_parent_bootloader_when_provided():
     cmd = setup_boot_cmd(777, "C:\\T\\MemGuard-Setup-1.5.0.exe", "C:\\App", parent_pid=2300)
     assert "PID eq 777" in cmd
