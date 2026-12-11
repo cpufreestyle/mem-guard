@@ -136,12 +136,24 @@ def test_portable_boot_cmd_waits_for_parent_bootloader_when_provided():
 def test_portable_boot_cmd_refreshes_checksums_when_provided():
     cmd = portable_boot_cmd(4321, "C:\\T\\new.exe", "C:\\App\\mem_guard.exe",
                             ck_path="C:\\T\\ck.txt")
-    # v1.29.24：升级成功分支里必须把新清单落进 exe 同目录，否则启动自校验
-    # 拿旧清单对新 exe 误报「可能被篡改」。
+    # 升级时把新清单落进 exe 同目录，否则启动自校验拿旧清单对新 exe
+    # 误报「可能被篡改」。
     assert 'copy /y "C:\\T\\ck.txt" "C:\\App\\checksums.txt"' in cmd
-    # 清单刷新只在升级成功（else）分支，回滚分支不碰清单。
-    roll_idx = cmd.index("roll back")
-    assert cmd.index("checksums.txt") > roll_idx
+    # v1.29.27：清单必须在 start 拉起新实例**之前**刷新——新实例一两秒就完成
+    # 启动自校验，若 copy 还排在 6 秒存活确认之后（v1.29.24 原位置），首启
+    # 必然读到旧清单误报（12-11 真机 v1.29.26 升级实锤）。
+    assert cmd.index("checksums.txt") < cmd.index('start "" "%target%"')
+    # 且紧跟 move 之后：此时 new 包已通过 sha256 校验，落清单没有正确性风险。
+    assert cmd.index("move /y") < cmd.index("checksums.txt")
+
+
+def test_portable_boot_cmd_wait_parent_stays_before_backup():
+    # 占位符排序回归：v1.29.27 把 ck_refresh 挪到 start 之前时，曾把 wait_parent
+    # 的槽位一起错位——等父引导进程的循环必须仍在「备份/替换」之前。
+    cmd = portable_boot_cmd(4321, "C:\\T\\new.exe", "C:\\App\\mem_guard.exe",
+                            parent_pid=2300, ck_path="C:\\T\\ck.txt")
+    assert cmd.index("PID eq 2300") < cmd.index('copy /y "%target%" "%bak%"')
+    assert cmd.index("checksums.txt") < cmd.index('start "" "%target%"')
 
 
 def test_portable_boot_cmd_without_ck_skips_checksum_refresh():

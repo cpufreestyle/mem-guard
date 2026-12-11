@@ -280,8 +280,13 @@ def portable_boot_cmd(pid: int, new_path: str, target_path: str,
     """
     image = os.path.basename(target_path)
     bak = target_path + ".bak"
-    # 升级成功后把 Release 的 sha256 清单落到 exe 同目录，保持启动自校验的
-    # 清单与 exe 同版本——否则新 exe 对着旧清单每次启动都误报「可能被篡改」。
+    # 清单在 move 之后、start 之前落进 exe 同目录，保持启动自校验的清单与 exe
+    # 同版本——否则新 exe 对着旧清单每次启动都误报「可能被篡改」。v1.29.24 最早
+    # 把 copy 放在「新实例存活 6 秒」的确认分支里，但新实例一两秒就完成了启动
+    # 自校验，读到的仍是旧清单（12-11 真机 v1.29.26 升级实锤这条竞态）。移到
+    # start 之前没有正确性风险：走到这里 new 包已通过 sha256 校验；若之后新实例
+    # 起不来触发回滚，旧 exe 对着新清单会误报一次，但那种场景本就罕见且自校验
+    # 只记日志不删文件，下次成功更新会重新对齐。
     ck_refresh = ""
     if ck_path:
         ck_dst = os.path.join(os.path.dirname(target_path), "checksums.txt")
@@ -306,9 +311,10 @@ def portable_boot_cmd(pid: int, new_path: str, target_path: str,
         ":wait\r\n"
         'tasklist /fi "PID eq {4}" 2>nul | find /i "%image%" >nul\r\n'
         "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)\r\n"
-        "{5}"
+        "{6}"
         'if exist "%target%" copy /y "%target%" "%bak%" >nul\r\n'
         'move /y "%new%" "%target%" >nul\r\n'
+        "{5}"
         'start "" "%target%"\r\n'
         ":: wait for the new build; roll back when it does not come up\r\n"
         "timeout /t 6 /nobreak >nul\r\n"
@@ -317,10 +323,9 @@ def portable_boot_cmd(pid: int, new_path: str, target_path: str,
         '  if exist "%bak%" (move /y "%bak%" "%target%" >nul & start "" "%target%")\r\n'
         ") else (\r\n"
         '  if exist "%bak%" del "%bak%"\r\n'
-        "{6}"
         ")\r\n"
         'del "%~f0"\r\n'
-    ).format(new_path, target_path, bak, image, pid, wait_parent, ck_refresh)
+    ).format(new_path, target_path, bak, image, pid, ck_refresh, wait_parent)
 
 
 def setup_boot_cmd(pid: int, setup_path: str, app_dir: str,
