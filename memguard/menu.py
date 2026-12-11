@@ -471,26 +471,50 @@ def build_menu(guard) -> pystray.Menu:
         开关只是「要不要」，真正干活的是注册好的计划任务（SYSTEM 身份）：
         每天定点跑一次 `--reboot-check`，池超阈值且在时间窗内才重启。
         计划任务以 SYSTEM 身份注册后，即使 MemGuard 没在跑也能自检。
+
+        v1.29.28：勾选态不再只信配置布尔，以**任务实态**为准对账。
+        真机翻车剧本：配置被手写成 true 而任务从没装上（或上一版安装失败），
+        第一次点击被当成「关」→ 卸载不存在的任务只留失败日志 → 任务依旧
+        不存在、配置还停在 true 的假勾选态。四种实态组合见分支注释。
         """
         from .reboot import install_reboot_task, remove_reboot_task
+        from .reboot import reboot_task_installed, _invalidate_cache
 
+        # 缓存是为菜单展开准备的；点击这一刻必须现场对账，先作废。
+        _invalidate_cache()
+        task_ok = bool(reboot_task_installed())
         want = not bool(guard.cfg.get("reboot_guard", False))
-        if not want:
-            ok = remove_reboot_task()
-            guard.cfg = update_config({"reboot_guard": False})
-            log(f"内核池超阈值自动重启 -> 关（任务卸载 {'成功' if ok else '失败'}）")
-            icon.notify("已关闭内核池自动重启" if ok else "任务卸载失败", "MemGuard")
-            return
         hour = int(guard.cfg.get("reboot_window_start", 3) or 3)
-        ok = install_reboot_task(hour)
-        guard.cfg = update_config({"reboot_guard": bool(ok)})
-        if ok:
-            thr = int(guard.cfg.get("reboot_threshold_gb", 6) or 6)
-            log(f"内核池超阈值自动重启 -> 开（池 > {thr}GB 时在 {hour}:00-{hour + 2}:00 重启）")
+        thr = int(guard.cfg.get("reboot_threshold_gb", 6) or 6)
+
+        if want and task_ok:
+            # 要点「开」但任务已在（配置假阴性）：直接补账，不重装也不弹失败。
+            guard.cfg = update_config({"reboot_guard": True})
+            log(f"内核池超阈值自动重启 -> 开（任务已存在，状态对账；池 > {thr}GB 时在 {hour}:00-{hour + 2}:00 重启）")
             icon.notify(f"已开启：池超过 {thr}GB 时在低峰期自动重启", "MemGuard")
-        else:
-            log("内核池超阈值自动重启 -> 开启失败（需管理员权限）")
-            icon.notify("开启失败（需以管理员身份运行 MemGuard）", "MemGuard")
+            return
+        if want:
+            ok = install_reboot_task(hour)
+            guard.cfg = update_config({"reboot_guard": bool(ok)})
+            if ok:
+                log(f"内核池超阈值自动重启 -> 开（池 > {thr}GB 时在 {hour}:00-{hour + 2}:00 重启）")
+                icon.notify(f"已开启：池超过 {thr}GB 时在低峰期自动重启", "MemGuard")
+            else:
+                log("内核池超阈值自动重启 -> 开启失败（需管理员权限）")
+                icon.notify("开启失败（需以管理员身份运行 MemGuard）", "MemGuard")
+            return
+        if not task_ok:
+            # 要点「关」但任务本就不在（配置假阳性，如手改配置/上一版安装失败）：
+            # 静默按已关处理——对不存在的任务执行卸载、把失败日志留成哑谜才是坑。
+            guard.cfg = update_config({"reboot_guard": False})
+            log("内核池超阈值自动重启 -> 关（任务本就未注册，状态已对齐）")
+            icon.notify("已关闭内核池自动重启", "MemGuard")
+            return
+        ok = remove_reboot_task()
+        guard.cfg = update_config({"reboot_guard": False})
+        log(f"内核池超阈值自动重启 -> 关（任务卸载 {'成功' if ok else '失败'}）")
+        icon.notify("已关闭内核池自动重启" if ok else "任务卸载失败", "MemGuard")
+        return
 
     def on_trend(icon=None, item=None) -> None:
         show_trend_window(lambda: list(guard.history))

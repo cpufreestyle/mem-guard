@@ -269,10 +269,81 @@ def test_update_now_reads_live_config(monkeypatch):
                         lambda cfg: seen.append(cfg) or {"ok": True})
     guard = _FakeGuard({"auto_install": True})
     menu_tree = build_menu(guard)
-    guard.cfg = normalize_config({"auto_install": False})   # 模拟热重载
+    guard.cfg = normalize_config({"reboot_guard": False, "auto_install": False})   # 模拟热重载
 
     _find_item(menu_tree, "立即更新到最新版")(guard.icon)
     assert seen and seen[0]["auto_install"] is False
+
+
+# ---------- v1.29.28：内核池自动重启开关与任务实态对账 ----------
+
+def _reboot_toggle_env(monkeypatch, cfg_reboot, task_installed):
+    """公共桩：记录 update_config 增量、装/卸调用与勾选态实探结果。"""
+    from memguard import reboot
+    merged, calls = [], []
+    monkeypatch.setattr(menu, "update_config",
+                        lambda changes: merged.append(dict(changes)) or dict(changes))
+    monkeypatch.setattr(menu, "log", lambda *a, **k: None)
+    monkeypatch.setattr(reboot, "_invalidate_cache", lambda: calls.append("invalidate"),
+                        raising=True)
+    monkeypatch.setattr(reboot, "reboot_task_installed",
+                        lambda: (calls.append("probe") or task_installed))
+    monkeypatch.setattr(reboot, "install_reboot_task",
+                        lambda hour: (calls.append(("install", hour)) or True))
+    monkeypatch.setattr(reboot, "remove_reboot_task",
+                        lambda: (calls.append("remove") or True))
+    guard = _FakeGuard({"reboot_guard": cfg_reboot})
+    guard.icon = _RecordingIcon()
+    item = _find_item(build_menu(guard), "内核池超阈值自动重启")
+    return guard, merged, calls, item
+
+
+def test_reboot_toggle_states(monkeypatch):
+    """实态对账分流（12-11 真机剧本＝第 ② 组：配置停在 True 而任务从未装上）。"""
+    # ① 正常开：config False + 任务不在 → install，配置落 True
+    guard, merged, calls, item = _reboot_toggle_env(monkeypatch, False, False)
+    item(guard.icon)
+    assert ("install", 3) in calls and "remove" not in calls
+    assert merged == [{"reboot_guard": True}]
+    assert guard.cfg["reboot_guard"] is True
+    assert any("已开启" in n for n in guard.icon.notes)
+
+    # ② 假勾选（真机剧本）：config True + 任务不在 → want=关，但任务本就不在：
+    #    必须静默对齐成 False——绝不执行卸载、绝不弹「失败」哑谜；连点第二下
+    #    （config 已回 False）即走 ① 正常安装。
+    guard, merged, calls, item = _reboot_toggle_env(monkeypatch, True, False)
+    item(guard.icon)
+    assert "invalidate" in calls and "probe" in calls, "点击必须现场对账而非吃缓存"
+    assert "remove" not in calls, "任务本就不在时不许执行卸载"
+    assert merged == [{"reboot_guard": False}]
+    assert guard.cfg["reboot_guard"] is False
+    item(guard.icon)
+    assert calls.count(("install", 3)) == 1
+    assert merged[-1] == {"reboot_guard": True}
+
+    # ③ 假阴性补账：config False + 任务已在（例如任务由别的实例装好）→
+    #    want=开且任务已在，只把配置对齐成 True，不重装。
+    guard, merged, calls, item = _reboot_toggle_env(monkeypatch, False, True)
+    item(guard.icon)
+    assert ("install", 3) not in calls and "remove" not in calls
+    assert merged == [{"reboot_guard": True}]
+
+    # ④ 正常关：config True + 任务在 → remove，配置落 False
+    guard, merged, calls, item = _reboot_toggle_env(monkeypatch, True, True)
+    item(guard.icon)
+    assert "remove" in calls and ("install", 3) not in calls
+    assert merged == [{"reboot_guard": False}]
+    assert guard.cfg["reboot_guard"] is False
+
+    # ⑤ 卸载失败话术：config True + 任务在，remove 返回 False → 配置仍落 False，
+    #    气泡必须说「任务卸载失败」而不是粉饰成已关闭。
+    from memguard import reboot
+    guard, merged, calls, item = _reboot_toggle_env(monkeypatch, True, True)
+    monkeypatch.setattr(reboot, "remove_reboot_task", lambda: False)
+    item(guard.icon)
+    assert merged == [{"reboot_guard": False}]
+    assert any("任务卸载失败" in n for n in guard.icon.notes)
+
 
 def test_stats_line_shows_escalation_count():
     """统计行：有升档次数时追加「（升档 N 次）」，一次都没升档时不出现该字样。"""
