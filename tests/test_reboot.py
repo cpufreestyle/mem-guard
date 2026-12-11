@@ -152,3 +152,19 @@ def test_task_xml_has_time_limit():
     """必须带 ExecutionTimeLimit，否则重启任务能一直挂着。"""
     xml = reboot._task_xml(r"D:\x\mem_guard.exe", 3)
     assert "ExecutionTimeLimit" in xml
+
+
+def test_task_xml_logon_type_is_a_valid_schtasks_enum():
+    """LogonType 必须是 schtasks 认的枚举值。
+
+    v1.29.25 首装失败就栽在这儿：写成了 `ServiceAccount`——那是
+    New-ScheduledTaskPrincipal 的参数名，任务 XML 里并不合法，
+    schtasks 报 `The task XML contains a value which is incorrectly
+    formatted or out of range` 并指向 LogonType 那一行。
+    """
+    xml = reboot._task_xml(r"D:\x\mem_guard.exe", 3)
+    valid = {"Password", "S4U", "InteractiveToken", "InteractiveTokenOrPassword"}
+    start = xml.index("<LogonType>") + len("<LogonType>")
+    value = xml[start:xml.index("</LogonType>")]
+    assert value in valid, "非法 LogonType: {0}".format(value)
+    assert value != "ServiceAccount", "ServiceAccount 不是任务 XML 的合法枚举值"

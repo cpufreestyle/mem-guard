@@ -64,6 +64,20 @@ def _is_admin():
         return False
 
 
+def _run_capture(cmd):
+    """运行外部命令并返回 (returncode, 输出文本)；异常时返回 (-1, repr)。
+
+    安装计划任务时用：schtasks 失败的原话要写进日志——XML 格式错与
+    权限不足都只表现为「安装失败」，只有原话能区分二者。
+    """
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                           creationflags=_CREATE_NO_WINDOW)
+        return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+    except Exception as e:
+        return -1, repr(e)
+
+
 def _mem_snapshot():
     """(物理总量, 可用量) 字节；取不到返回 (0, 0)。"""
     try:
@@ -164,6 +178,14 @@ def _task_xml(exe, hour):
 
     与 autostart._task_xml 同一口径：XML 导入完整保留含空格的路径，
     不用 schtasks /TR（它会按第一个空格把路径拆开，任务根本起不来）。
+
+    LogonType 的取值踩过坑：任务 XML 里的合法枚举是
+    `Password` / `S4U` / `InteractiveToken` / `InteractiveTokenOrPassword`，
+    **没有 `ServiceAccount`**（那是 New-ScheduledTaskPrincipal 的参数名）。
+    写成 ServiceAccount 时 schtasks 报
+    `The task XML contains a value which is incorrectly formatted or out of range`
+    且指向 LogonType 那一行——非管理员下还会被误看成「权限问题」。
+    这里用 `S4U`：SYSTEM 账户无需存密码、运行时不弹 UAC、允许开机即跑。
     """
     safe = exe.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return (
@@ -174,7 +196,7 @@ def _task_xml(exe, hour):
         '<Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>'
         '</CalendarTrigger></Triggers>\n'
         '  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId>'
-        '<LogonType>ServiceAccount</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\n'
+        '<LogonType>S4U</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\n'
         '  <Settings>\n'
         '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n'
         '    <Enabled>true</Enabled>\n'
@@ -200,14 +222,18 @@ def install_reboot_task(hour=DEFAULT_WINDOW_START):
     try:
         with os.fdopen(fd, "w", encoding="utf-16") as f:
             f.write(_task_xml(exe, hour))
-        ok = _run_silent(["schtasks", "/Create", "/TN", REBOOT_TASK,
-                           "/XML", xml_file, "/F"])
+        rc, out = _run_capture(["schtasks", "/Create", "/TN", REBOOT_TASK,
+                                 "/XML", xml_file, "/F"])
+        ok = rc == 0
         if ok:
             _invalidate_cache()
             _guard_log("已安装重启兜底任务 {0}（每日 {1}:00 自检，SYSTEM 身份）".format(
                 REBOOT_TASK, hour))
         else:
-            _guard_log("安装重启兜底任务失败")
+            # 把 schtasks 的原话写进日志：XML 格式错与权限不足都是
+            # "安装失败"，但只有原话能区分二者（v1.29.25 首装就栽在
+            # LogonType 写成 ServiceAccount 上，schtasks 报的是格式错）。
+            _guard_log("安装重启兜底任务失败：{0}".format(out or "schtasks 返回 {0}".format(rc)))
         return ok
     except Exception as e:
         _guard_log("安装重启兜底任务异常：{0!r}".format(e))
