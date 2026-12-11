@@ -26,3 +26,6 @@ __pycache__/
 # local IDE cache (Qoder generated)
 .qoder/
 .pytest_cache/
+
+# pytest 临时目录（部分测试写盘用；行尾闸门会扫到，必须忽略）
+.pt_tmp/

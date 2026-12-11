@@ -465,6 +465,33 @@ def build_menu(guard) -> pystray.Menu:
             icon.notify("已设置开机自启（登录时自动启动）" if ok
                         else "设置失败（需管理员权限）", "MemGuard")
 
+    def on_toggle_reboot_guard(icon, item) -> None:
+        """v1.29.25：内核池超阈值时在低峰期自动重启。
+
+        开关只是「要不要」，真正干活的是注册好的计划任务（SYSTEM 身份）：
+        每天定点跑一次 `--reboot-check`，池超阈值且在时间窗内才重启。
+        计划任务以 SYSTEM 身份注册后，即使 MemGuard 没在跑也能自检。
+        """
+        from .reboot import install_reboot_task, remove_reboot_task
+
+        want = not bool(guard.cfg.get("reboot_guard", False))
+        if not want:
+            ok = remove_reboot_task()
+            guard.cfg = update_config({"reboot_guard": False})
+            log(f"内核池超阈值自动重启 -> 关（任务卸载 {'成功' if ok else '失败'}）")
+            icon.notify("已关闭内核池自动重启" if ok else "任务卸载失败", "MemGuard")
+            return
+        hour = int(guard.cfg.get("reboot_window_start", 3) or 3)
+        ok = install_reboot_task(hour)
+        guard.cfg = update_config({"reboot_guard": bool(ok)})
+        if ok:
+            thr = int(guard.cfg.get("reboot_threshold_gb", 6) or 6)
+            log(f"内核池超阈值自动重启 -> 开（池 > {thr}GB 时在 {hour}:00-{hour + 2}:00 重启）")
+            icon.notify(f"已开启：池超过 {thr}GB 时在低峰期自动重启", "MemGuard")
+        else:
+            log("内核池超阈值自动重启 -> 开启失败（需管理员权限）")
+            icon.notify("开启失败（需以管理员身份运行 MemGuard）", "MemGuard")
+
     def on_trend(icon=None, item=None) -> None:
         show_trend_window(lambda: list(guard.history))
 
@@ -721,6 +748,9 @@ def build_menu(guard) -> pystray.Menu:
                              checked=lambda i: bool(guard.cfg.get("low_mem_leap", True))),
             pystray.MenuItem("开机/唤醒防抖保护", on_toggle_startup_delay,
                              checked=lambda i: bool(guard.cfg.get("startup_delay", True))),
+            pystray.MenuItem(
+                "内核池超阈值自动重启", on_toggle_reboot_guard,
+                checked=lambda i: bool(guard.cfg.get("reboot_guard", False))),
         )
 
     def adapters_menu():

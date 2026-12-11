@@ -329,12 +329,13 @@ _USAGE = """MemGuard 用法: mem_guard [选项]
 --update    发现新版本则下载并静默安装（完成后自动重启）
 --pin-tray   写 IsPromoted 注册表并重启 Explorer（首装需先手动拖出图标一次，任务栏会闪一下）
 --status    打印一次内存状态与守护状态（热键/全屏让路/前台保护），不起托盘也不清理
+--reboot-check  内核池自检：池超阈值且在重启时间窗内则重启（由计划任务调用）
 --help/-h   打印本说明
 """
 
 _HELP_FLAGS = ("--help", "-h", "/?")
 _KNOWN_ARGS = ("--once", "--selftest", "--show", "--check-update", "--status",
-               "--update", "--pin-tray") + _HELP_FLAGS
+               "--update", "--pin-tray", "--reboot-check") + _HELP_FLAGS
 
 
 def _print_usage(stream=None) -> None:
@@ -388,6 +389,19 @@ def main() -> None:
         sys.exit(status())
     elif "--pin-tray" in sys.argv:
         sys.exit(pin_tray_cli())
+    elif "--reboot-check" in sys.argv:
+        # 内核池兜底自检：由每日计划任务以 SYSTEM 身份调用。
+        # 必须在单实例锁之前分流——自检期间主实例多半正在跑，
+        # 走 GUI 分支会被单实例判成「已有实例」直接退掉，永远检不到。
+        from .reboot import check_and_maybe_reboot
+
+        cfg = load_config()
+        result = check_and_maybe_reboot(
+            threshold_gb=int(cfg.get("reboot_threshold_gb", 6) or 6),
+            window_start=int(cfg.get("reboot_window_start", 3) or 3),
+            window_end=int(cfg.get("reboot_window_end", 5) or 5),
+        )
+        sys.exit(0 if result.get("reason") != "triggered" else 0)
     else:
         # pythonw.exe 启动时没有标准输出流，兜底到空设备，避免任何 print 抛异常
         if sys.stdout is None:

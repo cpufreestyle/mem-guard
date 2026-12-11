@@ -118,8 +118,11 @@ def test_kill_process_foreground_probe_failure_is_not_protection(monkeypatch):
         raise OSError("no foreground window")
 
     monkeypatch.setattr(foreground, "protected_pid", _boom)
-    _patch_proc(monkeypatch, _FakeProc(5000))
-    r = clean.kill_process(5000, "victim.exe", {})
+    # PID 用高位段（真实系统上 5000 常被 ssh-agent 之类占着）：本用例没有
+    # mock 掉 _wait_process_gone，会真的去查这个 PID 的存活状态，
+    # 撞上真进程就会因「终止请求被接受但没退出」而红。
+    _patch_proc(monkeypatch, _FakeProc(4194303))
+    r = clean.kill_process(4194303, "victim.exe", {})
     assert r["ok"] is True
     assert fake.terminated == [77]
 

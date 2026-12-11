@@ -15,7 +15,7 @@ from datetime import datetime
 
 from .adapters import ADAPTERS, COUNTER, clamp_bounds
 
-__version__ = "1.29.24"
+__version__ = "1.29.25"
 
 # GitHub 仓库（owner/repo），供托盘「检查更新」查询最新 Release
 REPO_SLUG = "cpufreestyle/mem-guard"
@@ -114,6 +114,11 @@ DEFAULT_CONFIG = {
     },
     # ---- 自身内存回收（v1.29.22）：MemGuard 天天清别人，也该清自己 ----
     "self_trim": True,          # 一次成功清理后 gc.collect + EmptyWorkingSet(自身)，常驻工作集交还系统
+    # ---- 内核池超阈值自动重启（v1.29.25）：池由驱动持有，清工作集无效，只有重启能回收 ----
+    "reboot_guard": False,      # 开：池超阈值且在时间窗内则自动重启（需管理员，计划任务以 SYSTEM 身份跑）
+    "reboot_threshold_gb": 6,   # 池合计(MB→GB 口径用 GB)超过该值才重启，钳制 1..64
+    "reboot_window_start": 3,   # 允许重启的时间窗起（小时，24 小时制）
+    "reboot_window_end": 5,     # 允许重启的时间窗止（小时）
     # ---- 自动更新（v1.5.0；最小打扰：只后台检查+每版本一条气泡，安装需显式开）----
     "auto_update": True,        # 后台静默检查 GitHub Release
     "update_check_hours": 12,    # 检查间隔(小时)，钳制 1..168
@@ -268,6 +273,9 @@ _FIELD_SPECS = (
     ("update_check_hours", 1, 168),
     ("process_kill_min_mb", 1, 32768),
     ("startup_delay_sec", 10, 600),
+    ("reboot_threshold_gb", 1, 64),
+    ("reboot_window_start", 0, 23),
+    ("reboot_window_end", 0, 23),
 )
 
 
@@ -298,6 +306,7 @@ _BOOL_KEYS = (
     "menu_tips",
     "startup_delay",
     "self_trim",
+    "reboot_guard",
 )
 
 
